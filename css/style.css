@@ -208,6 +208,15 @@ mark { background: #ffe58a; color: inherit; padding: 0 1px; border-radius: 2px; 
 }
 .btn-flip:hover { background: #eef1f4; }
 .btn-flip.is-on { background: var(--amber); border-color: var(--amber); color: #fff; }
+.calc-row { margin: 0 0 8px; }
+.calc-badge {
+  display: inline-block; padding: 2px 10px; border-radius: 12px;
+  background: var(--soft); color: var(--blue); border: 1px solid #c9d6f2;
+  font-size: 12px; font-weight: 700; letter-spacing: .2px;
+}
+.calc-value { margin: 0 0 4px; font-size: 22px; font-weight: 700; color: var(--ink); }
+.calc-expr { margin: 0; }
+.calc-err { margin: 0; }
 .mcq-rank { list-style: none; margin: 10px 0 0; padding: 0; display: grid; gap: 6px; }
 .mcq-rank li {
   display: flex; align-items: baseline; gap: 8px; padding: 6px 10px;

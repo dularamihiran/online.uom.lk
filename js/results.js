@@ -71,6 +71,30 @@ export function renderAnswers({ results, corrections }) {
   ].filter(Boolean);
 }
 
+/** Calculation: formatted math answer or friendly error with a Calculation badge. */
+export function renderMath(calc) {
+  const badge = el('p', { class: 'calc-row' }, el('span', { class: 'calc-badge' }, 'Calculation'));
+  if (!calc.ok) {
+    return [
+      el(
+        'div',
+        { class: 'answer calc-card is-error' },
+        badge,
+        el('p', { class: 'note warn calc-err' }, calc.error),
+      ),
+    ];
+  }
+  return [
+    el(
+      'div',
+      { class: 'answer calc-card' },
+      badge,
+      el('p', { class: 'pick calc-value' }, `= ${calc.formatted}`),
+      el('p', { class: 'source calc-expr' }, calc.expr),
+    ),
+  ];
+}
+
 /** MCQ: only the single most probable option (with optional manual flip on negation). */
 export function renderMcq(mcq, result) {
   const { options, confidence, negative } = result;

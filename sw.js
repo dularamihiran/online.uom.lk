@@ -1,7 +1,7 @@
 // Saves the whole app on the first visit so it opens without internet.
 // VERSION is filled in by `npm run stamp` and `npm run build-kb`.
-const VERSION = 'b6339839019f';
-const CACHE = `in4430-cache-v1-${VERSION}`;
+const VERSION = '6538bb4a32ea';
+const CACHE = `in4430-cache-v2-${VERSION}`;
 const KB = './data/knowledge_base.json';
 const SHELL = [
   './index.html',
@@ -11,6 +11,7 @@ const SHELL = [
   './js/db.js',
   './js/engine.js',
   './js/kb-format.js',
+  './js/math.js',
   './js/mcq.js',
   './js/results.js',
   './js/text.js',

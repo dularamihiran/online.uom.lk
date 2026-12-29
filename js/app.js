@@ -1,7 +1,8 @@
 import { Engine } from './engine.js';
 import { parseMcq } from './mcq.js';
+import { tryEvaluateMathInput } from './math.js';
 import { parseKnowledgeBase } from './kb-format.js';
-import { el, renderAnswers, renderMcq } from './results.js';
+import { el, renderAnswers, renderMath, renderMcq } from './results.js';
 import * as db from './db.js';
 
 const $ = (id) => document.getElementById(id);
@@ -70,7 +71,8 @@ function showMode() {
   if (box.value) box.style.height = `${Math.min(box.scrollHeight + 2, 320)}px`;
   const text = box.value.trim();
   const mcq = text && parseMcq(text);
-  $('mode').textContent = mcq ? `MCQ, ${mcq.options.length} options` : '';
+  const math = !mcq && text && tryEvaluateMathInput(text);
+  $('mode').textContent = mcq ? `MCQ, ${mcq.options.length} options` : math ? 'Calculation' : '';
 }
 
 function ask(text) {
@@ -80,6 +82,11 @@ function ask(text) {
     return;
   }
   const box = $('results');
+  const math = !parseMcq(text) && tryEvaluateMathInput(text);
+  if (math) {
+    box.replaceChildren(...renderMath(math));
+    return;
+  }
   if (!documents.length) {
     box.replaceChildren(el('p', { class: 'note warn' }, 'No files are loaded yet. Connect to the internet and reload the page.'));
     return;
@@ -195,7 +202,12 @@ document.addEventListener('keydown', (e) => {
 $('ask').addEventListener('submit', (e) => { e.preventDefault(); ask($('question').value); });
 $('question').addEventListener('input', showMode);
 $('question').addEventListener('keydown', (e) => {
-  if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); ask($('question').value); }
+  if (e.key !== 'Enter' || e.shiftKey) return;
+  const text = $('question').value.trim();
+  if (e.ctrlKey || e.metaKey || (!parseMcq(text) && tryEvaluateMathInput(text))) {
+    e.preventDefault();
+    ask($('question').value);
+  }
 });
 $('clear').addEventListener('click', () => {
   $('question').value = '';
