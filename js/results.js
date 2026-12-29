@@ -71,43 +71,12 @@ export function renderAnswers({ results, corrections }) {
   ].filter(Boolean);
 }
 
-function breakdownLines(o) {
-  if (o.combined) return [el('p', { class: 'meta-line' }, 'Combined option evaluated from the referenced options.')];
-  const b = o.breakdown;
-  if (!b) return [];
-  const phrases = b.matchedPhrases.length ? b.matchedPhrases.join(', ') : 'None';
-  const prox = b.proximity === 'None' ? '0%' : `+${b.proximityBonus}% (${b.proximity})`;
-  return [
-    el('p', { class: 'meta-line' }, el('b', {}, 'Source: '), o.evidence ? `${o.evidence.chunk.file}, ${where(o.evidence.chunk).toLowerCase()}` : 'No match in top retrieved slides'),
-    el('p', { class: 'meta-line' }, el('b', {}, 'Matched phrases: '), phrases),
-    el('p', { class: 'meta-line' }, el('b', {}, 'Breakdown: '), `Terms ${b.termCoverage}% · Phrases +${b.phraseBonus}% · Proximity ${prox}`),
-  ];
-}
-
-function compareCard(o, rankIndex, flipped) {
-  const picked = flipped ? o.least : o.strongest;
-  return el(
-    'div',
-    { class: `compare-card${picked ? ' is-pick' : ''}` },
-    el(
-      'div',
-      { class: 'compare-head' },
-      el('span', { class: 'compare-title' }, el('b', {}, `#${rankIndex + 1} ${o.label}.`), ` ${o.text}`),
-      el('span', { class: 'score-pill' }, `${o.percent ?? 0}%`),
-    ),
-    ...breakdownLines(o),
-    o.evidence
-      ? passage(o.evidence)
-      : el('p', { class: 'small muted-gap' }, 'No supporting snippet found in the top retrieved slides.'),
-  );
-}
-
-/** MCQ: ranked options, manual flip toggle on negation, and top-2 side-by-side evidence. */
+/** MCQ: only the single most probable option (with optional manual flip on negation). */
 export function renderMcq(mcq, result) {
   const { options, confidence, negative } = result;
   const baseRanked = result.ranked ?? options.filter((o) => o.score !== null).sort((a, b) => b.score - a.score);
 
-  if (confidence === 'none') {
+  if (confidence === 'none' || !baseRanked.length) {
     return [
       negative && el('p', { class: 'neg-row' }, el('span', { class: 'neg-badge' }, 'Negation detected')),
       el('p', { class: 'note warn' }, 'No answer found in your files.'),
@@ -118,14 +87,7 @@ export function renderMcq(mcq, result) {
   const card = el('div', { class: 'answer' });
 
   const draw = () => {
-    const ranked = flipped ? [...baseRanked].sort((a, b) => a.score - b.score) : baseRanked;
-    const picks = flipped ? options.filter((o) => o.least) : options.filter((o) => o.strongest);
-    let hint = '';
-    if (negative && flipped) hint = 'Ranking flipped: showing options with the least supporting evidence first.';
-    else if (negative) hint = 'Negation detected in stem — showing strongest evidence first. Use “Flip ranking” if looking for the unsupported option.';
-    else if (picks.length > 1) hint = 'Close call: these options scored almost the same.';
-    else if (confidence !== 'clear') hint = 'Close or uncertain match — verify with the evidence below.';
-    if (mcq.extraText) hint += ' Only the first question was used.';
+    const pick = flipped ? baseRanked.at(-1) : baseRanked[0];
 
     const negBar =
       negative &&
@@ -148,38 +110,10 @@ export function renderMcq(mcq, result) {
         ),
       );
 
-    const rankList = el(
-      'ol',
-      { class: 'mcq-rank' },
-      ...ranked.map((o, idx) => {
-        const isPick = flipped ? o.least : o.strongest;
-        return el(
-          'li',
-          { class: isPick ? 'is-pick' : '' },
-          el('span', { class: 'rank-num' }, `#${idx + 1}`),
-          el('span', { class: 'rank-text' }, el('b', {}, `${o.label}.`), ` ${o.text}`),
-          el('span', { class: 'score-pill' }, `${o.percent ?? 0}%`),
-        );
-      }),
-    );
-
-    const topTwo = ranked.slice(0, 2);
-    const compare =
-      topTwo.length > 0 &&
-      el(
-        'div',
-        { class: 'compare-wrap' },
-        el('p', { class: 'compare-heading' }, `Top ${topTwo.length} closest options — evidence & breakdown`),
-        el('div', { class: 'compare-grid' }, ...topTwo.map((o, idx) => compareCard(o, idx, flipped))),
-      );
-
     card.replaceChildren(
       ...[
         negBar,
-        ...picks.map((o) => el('p', { class: 'pick' }, el('b', {}, `${o.label}.`), ` ${o.text}`)),
-        hint && el('p', { class: 'small' }, hint.trim()),
-        rankList,
-        compare,
+        el('p', { class: 'pick' }, el('b', {}, `${pick.label}.`), ` ${pick.text}`),
       ].filter(Boolean),
     );
   };
