@@ -1,0 +1,19 @@
+{
+  "name": "study-assistant",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Offline PDF/PPTX question and MCQ study assistant (PWA)",
+  "type": "module",
+  "scripts": {
+    "vendor": "node tools/copy-vendor.mjs",
+    "stamp": "node tools/stamp-sw.mjs",
+    "start": "node tools/serve.mjs",
+    "build-kb": "node tools/build-kb.mjs",
+    "test": "node --test tools/app.test.mjs"
+  },
+  "dependencies": {
+    "fflate": "^0.8.4",
+    "minisearch": "^7.3.0",
+    "pdfjs-dist": "^6.5.438"
+  }
+}
