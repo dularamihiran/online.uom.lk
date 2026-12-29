@@ -1,6 +1,6 @@
 {
-  "name": "Study Assistant - IN4601 Multimedia Systems",
-  "short_name": "Study Assistant",
+  "name": "Course: IN4601 - Multimedia Systems | UoM Online",
+  "short_name": "UoM Online",
   "description": "Search your own lecture notes offline.",
   "id": "./",
   "start_url": "./index.html",
