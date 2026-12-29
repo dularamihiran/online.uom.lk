@@ -1,8 +1,10 @@
 // Local search and MCQ scoring. No network, no AI model: BM25 ranking from
-// MiniSearch plus a check of how much of the question each passage covers.
+// MiniSearch plus stem-first retrieval, phrase matching, and proximity scoring.
 import MiniSearch from '../vendor/minisearch.js';
 import { allTerms, queryTerms, tokenize } from './text.js';
 import { specialOption } from './mcq.js';
+
+const TOP_STEM_CHUNKS = 8;
 
 export class Engine {
   constructor(chunks) {
@@ -52,10 +54,12 @@ export class Engine {
     return best?.t ?? null;
   }
 
-  // Rare words say more about the topic than common ones.
+  // Rare words say more about the topic than common ones; high-DF corpus words get extra damping.
   idf(term) {
     const n = this.df.get(term) || 0;
-    return Math.log(1 + (this.chunks.size - n + 0.5) / (n + 0.5));
+    const base = Math.log(1 + (this.chunks.size - n + 0.5) / (n + 0.5));
+    if (this.chunks.size >= 10 && n / this.chunks.size > 0.3) return base * 0.5;
+    return base;
   }
 
   weigh(terms) {
@@ -99,29 +103,38 @@ export class Engine {
       });
       u.isLabel = isLabel;
       u.all = new Set([...u.heading, ...u.sets.flatMap((s) => [...s])]);
+      u.lineSeqs = lines.map((l) => phraseSeq(l));
+      u.fullSeq = phraseSeq(`${chunk.heading}\n${chunk.text}`);
       this.unitCache.set(chunk.id, u);
     }
     return u;
   }
 
-  // Where every term sits in a chunk. Line and sentence breaks count as extra distance.
+  // Where every term sits in a chunk, tracking line, layout gap, word index, and sentence index.
   #layout(chunk) {
     const u = this.units(chunk);
     if (!u.layout) {
       u.layout = new Map();
       let pos = 0;
+      let wordPos = 0;
+      let sent = 0;
       [chunk.heading, ...u.lines].forEach((text, i) => {
         let end = 0;
         for (const tok of tokenize(text)) {
-          if (/[.;|!?]\s/.test(text.slice(end, tok.start))) pos += 3;
+          if (/[.;|!?]\s/.test(text.slice(end, tok.start))) {
+            pos += 3;
+            sent += 1;
+          }
           pos += tok.terms.length ? 1 : 0.4;
+          wordPos += 1;
           for (const t of tok.terms) {
             if (!u.layout.has(t)) u.layout.set(t, []);
-            u.layout.get(t).push({ line: i - 1, pos }); // line -1 is the heading
+            u.layout.get(t).push({ line: i - 1, pos, wordPos, sent }); // line -1 is the heading
           }
           end = tok.end;
         }
         pos += 3;
+        sent += 1;
       });
     }
     return u.layout;
@@ -135,13 +148,15 @@ export class Engine {
     const wantsDefinition = /^\s*(what\s+(is|are|does|do)|what['’]s|define|definition|explain|describe|meaning)\b/i.test(question);
     const topic = [...terms].filter(([, w]) => w === 1).map(([t]) => t);
     const top = hits[0]?.bm25 || 1;
+    const phrases = extractNgrams(question);
 
     const results = hits.map((h) => {
       const u = this.units(h.chunk);
       const match = near(h.matched, terms);
       const whole = coverage(weights, [u.all], match);
       const win = bestWindow(u, (sets) => coverage(weights, sets, match));
-      let score = 0.45 * (h.bm25 / top) + 0.35 * whole + 0.2 * win.score;
+      const phraseHits = matchPhrases(u.fullSeq, phrases);
+      let score = 0.42 * (h.bm25 / top) + 0.33 * whole + 0.18 * win.score + Math.min(0.18, phraseHits.length * 0.08);
       if (wantsDefinition && topic.length) {
         if (topic.every((t) => u.heading.has(t))) score += 0.12;
         if (u.lines.some((l, i) => definesTopic(l, topic) && topic.every((t) => u.sets[i].has(t)))) score += 0.2;
@@ -161,7 +176,38 @@ export class Engine {
     };
   }
 
-  /** Scores each option by how closely it appears together with the question in the files. */
+  /** Step 1: Retrieve top 5-8 chunks using the question stem (BM25/TF-IDF + exact phrases). */
+  #retrieveStemChunks(stemText, stemTerms, stemWeights, fallbackOptionTerms, limit = TOP_STEM_CHUNKS) {
+    let hits = this.#retrieve(stemTerms, 30);
+    if (!hits.length && fallbackOptionTerms.length) {
+      const merged = new Map();
+      for (const optTerms of fallbackOptionTerms) {
+        for (const [t, w] of optTerms) merged.set(t, Math.max(w, merged.get(t) || 0));
+      }
+      hits = this.#retrieve(merged, limit);
+      return hits.map((h, idx) => ({ ...h, stemScore: 0.3, stemNorm: 1 - idx * 0.08, rank: idx + 1 }));
+    }
+    if (!hits.length) return [];
+
+    const stemPhrases = extractNgrams(stemText);
+    const topBm25 = hits[0].bm25 || 1;
+    const scored = hits.map((h) => {
+      const u = this.units(h.chunk);
+      const match = near(h.matched, stemTerms);
+      const whole = coverage(stemWeights, [u.all], match);
+      const win = bestWindow(u, (sets) => coverage(stemWeights, sets, match));
+      const matchedPhrases = matchPhrases(u.fullSeq, stemPhrases);
+      const phraseBoost = Math.min(0.25, matchedPhrases.reduce((s, p) => s + (p.len >= 3 ? 0.14 : 0.08), 0));
+      const stemScore = 0.45 * (h.bm25 / topBm25) + 0.35 * whole + 0.2 * win.score + phraseBoost;
+      return { ...h, stemScore };
+    });
+    scored.sort((a, b) => b.stemScore - a.stemScore);
+    const top = scored.slice(0, limit);
+    const maxStem = top[0]?.stemScore || 1;
+    return top.map((h, idx) => ({ ...h, stemNorm: h.stemScore / maxStem, rank: idx + 1 }));
+  }
+
+  /** Scores each option strictly against the top question-stem chunks. */
   scoreMcq(mcq) {
     const stemTerms = this.#correct(queryTerms(mcq.stem)).terms;
     const stemWeights = this.weigh(stemTerms);
@@ -171,64 +217,116 @@ export class Engine {
     });
     const special = mcq.options.map((o) => specialOption(o.text, mcq.options));
 
-    // What sets an option apart matters most: words shared by every option, or already in the question, say little.
+    // Down-weight words shared across options, already in the stem, or common across the corpus.
     const optionWeights = optionTerms.map((terms) => {
       const w = new Map();
       for (const [t, base] of terms) {
         const sharing = optionTerms.filter((o, i) => !special[i] && o.has(t)).length;
-        w.set(t, base * this.idf(t) * (sharing > 1 ? 1 / (sharing * 1.5) : 1) * (stemTerms.has(t) ? 0.35 : 1));
+        const stemFactor = stemTerms.has(t) ? 0.2 : 1;
+        const shareFactor = sharing > 1 ? 1 / (sharing * 1.6) : 1;
+        w.set(t, base * this.idf(t) * shareFactor * stemFactor);
       }
       return w;
     });
 
-    // An option that only repeats words from the question is weak evidence by itself.
+    // An option that only repeats words from the question stem gets penalized.
     const fresh = optionTerms.map((terms) => {
       const list = [...terms.keys()];
-      return 0.65 + 0.35 * (list.filter((t) => !stemTerms.has(t)).length / (list.length || 1));
+      return 0.55 + 0.45 * (list.filter((t) => !stemTerms.has(t)).length / (list.length || 1));
     });
 
-    const candidates = new Map();
-    const add = (hits) => {
-      for (const h of hits) {
-        const c = candidates.get(h.chunk.id);
-        if (c) for (const t of h.matched) c.matched.add(t);
-        else candidates.set(h.chunk.id, { chunk: h.chunk, matched: new Set(h.matched) });
-      }
-    };
-    add(this.#retrieve(stemTerms, 25));
-    optionTerms.forEach((t, i) => {
-      if (special[i]) return;
-      add(this.#retrieve(t, 12));
-      add(this.#retrieve(new Map([...t, ...stemTerms]), 15));
+    // Precompute option bigrams/trigrams, skipping phrases copied verbatim from the stem.
+    const stemSeq = phraseSeq(mcq.stem);
+    const optionPhrases = mcq.options.map((o, i) => {
+      if (special[i]) return [];
+      return extractNgrams(o.text).filter((p) => !stemSeq.includes(` ${p.key} `));
     });
 
+    // Step 1: Retrieve top 5-8 chunks using ONLY the question stem.
+    const plainTermMaps = optionTerms.filter((_, i) => !special[i]);
+    const stemHits = this.#retrieveStemChunks(mcq.stem, stemTerms, stemWeights, plainTermMaps, TOP_STEM_CHUNKS);
+
+    // Step 2: Score each option ONLY against those top retrieved chunks.
     const found = mcq.options.map(() => []);
-    for (const c of candidates.values()) {
-      const u = this.units(c.chunk);
-      const layout = this.#layout(c.chunk);
-      const stemSpots = spots(layout, stemWeights, near(c.matched, stemTerms));
-      const mentions = optionWeights.map((w, i) => (special[i] ? [] : findMentions(layout, w, near(c.matched, optionTerms[i]))));
+    for (const hit of stemHits) {
+      const u = this.units(hit.chunk);
+      const layout = this.#layout(hit.chunk);
+      const stemMatched = new Set([...stemTerms.keys()].filter((t) => u.all.has(t) || [...u.all].some((k) => t.length >= 4 && k.startsWith(t))));
+      const allStemSpots = spots(layout, stemWeights, near(stemMatched, stemTerms));
+
+      const optMatchedList = optionTerms.map((terms) =>
+        new Set([...terms.keys()].filter((t) => u.all.has(t) || [...u.all].some((k) => t.length >= 4 && k.startsWith(t))))
+      );
+      const mentions = optionWeights.map((w, i) => {
+        if (special[i]) return [];
+        const distinctive = new Set([...optionTerms[i].keys()].filter((t) => !stemTerms.has(t) && optionTerms.filter((o, j) => !special[j] && o.has(t)).length === 1));
+        return findMentions(layout, w, near(optMatchedList[i], optionTerms[i]), distinctive);
+      });
       const owners = lineOwners(mentions, u);
+
       mentions.forEach((list, i) => {
+        // Measure proximity against stem keywords that are NOT simply repeated inside this option.
+        const distinctStemSpots = allStemSpots.filter((s) => !optionTerms[i].has(s.term));
+        const stemSpots = distinctStemSpots.length ? distinctStemSpots : allStemSpots;
+        const chunkPhrases = matchPhrases(u.fullSeq, optionPhrases[i]);
         let best = null;
         for (const m of list) {
           const context = contextScore(m, i, stemSpots, owners, mentions);
-          let score = m.cover * (0.15 + 0.85 * context.score) * fresh[i];
-          // A slide titled after a rival option is mostly about that option.
+          // Phrase matches near the mention carry extra weight; chunk-wide phrases also contribute.
+          const localLineSeq = m.line >= 0 ? u.lineSeqs[m.line] : u.fullSeq;
+          const localPhrases = chunkPhrases.filter((p) => localLineSeq.includes(` ${p.key} `));
+          const phraseScore = scorePhrases(chunkPhrases, localPhrases);
+          const proxBonus = Math.max(0.22 * context.sameSentShare, 0.14 * context.near20Share);
+
+          const base = m.cover * (0.2 + 0.8 * context.score) * fresh[i];
+          const stemRankFactor = 0.85 + 0.15 * hit.stemNorm;
           const title = owners.direct.get(-1);
-          if (title?.size === 1 && !title.has(i) && !u.isLabel[m.line]) score *= 0.75;
-          if (hasPhrase(c.chunk, mcq.options[i].text)) score *= 1.08;
-          if (score > (best?.score ?? 0.02)) best = { score, range: context.range };
+          const listHeading = /,|\/|\bvs\.?\b|\band\b/i.test(hit.chunk.heading);
+          const titlePenalty = !listHeading && title?.size === 1 && !title.has(i) && !u.isLabel[m.line] ? 0.72 : 1;
+          const score = Math.min(1, base * stemRankFactor * titlePenalty + phraseScore + proxBonus);
+
+          if (score > (best?.score ?? 0.02)) {
+            const matchedCombined = new Set([...hit.matched, ...optMatchedList[i]]);
+            best = {
+              score,
+              range: context.range,
+              matched: matchedCombined,
+              breakdown: {
+                termCoverage: percent(m.cover),
+                matchedTerms: m.matchedTerms.map((t) => this.surface.get(t) ?? t),
+                matchedPhrases: (localPhrases.length ? localPhrases : chunkPhrases).map((p) => p.raw),
+                phraseBonus: percent(phraseScore),
+                proximity: context.sameSentShare > 0 ? 'Same sentence' : context.near20Share > 0 ? 'Within 20 words' : context.score >= 0.4 ? 'Same slide' : 'None',
+                proximityBonus: percent(proxBonus),
+                stemChunkRank: hit.rank,
+              },
+            };
+          }
         }
-        if (best) found[i].push({ ...best, chunk: c.chunk, lines: u.lines, matched: c.matched });
+        if (best) found[i].push({ ...best, chunk: hit.chunk, lines: u.lines });
       });
     }
 
     const options = mcq.options.map((o, i) => {
-      if (special[i] || !optionTerms[i].size) return { ...o, score: null, evidence: null };
+      if (special[i] || !optionTerms[i].size) {
+        return { ...o, score: null, evidence: null, breakdown: null };
+      }
       const [e, next] = found[i].sort((a, b) => b.score - a.score);
       const score = Math.min(1, (e?.score || 0) + 0.06 * (next?.score || 0));
-      return { ...o, score, evidence: e ? { chunk: e.chunk, lines: e.lines, best: e.range, matched: e.matched } : null };
+      return {
+        ...o,
+        score,
+        evidence: e ? { chunk: e.chunk, lines: e.lines, best: e.range, matched: e.matched } : null,
+        breakdown: e?.breakdown ?? {
+          termCoverage: 0,
+          matchedTerms: [],
+          matchedPhrases: [],
+          phraseBonus: 0,
+          proximity: 'None',
+          proximityBonus: 0,
+          stemChunkRank: null,
+        },
+      };
     });
 
     const plain = options.map((o) => o.score).filter((s) => s !== null);
@@ -244,19 +342,37 @@ export class Engine {
       o.combined = true;
     });
 
-    const ranked = options.filter((o) => o.score !== null).sort((a, b) => b.score - a.score);
-    const [first, second] = ranked;
+    const byEvidenceDesc = options.filter((o) => o.score !== null).sort((a, b) => b.score - a.score);
+    const [first, second] = byEvidenceDesc;
     const s1 = first?.score || 0;
     const margin = s1 ? (s1 - (second?.score || 0)) / s1 : 0;
     let confidence = 'none';
     if (s1 >= 0.12) confidence = s1 < 0.3 ? 'weak' : margin >= 0.25 ? 'clear' : margin >= 0.08 ? 'moderate' : 'close';
+
     for (const o of options) {
       o.percent = o.score === null ? null : percent(o.score);
-      o.strongest = confidence !== 'none' && o.score !== null && o.score >= s1 * 0.93;
+      o.strongest = !mcq.negative && confidence !== 'none' && o.score !== null && o.score >= s1 * 0.93;
       o.least = false;
     }
-    if (mcq.negative && ranked.length > 2 && confidence !== 'none') ranked.at(-1).least = true;
-    return { options, confidence, negative: mcq.negative };
+
+    let ranked = byEvidenceDesc;
+    if (mcq.negative && byEvidenceDesc.length >= 2 && confidence !== 'none') {
+      // Flip ranking for negation questions: least supporting evidence ranks first.
+      const asc = [...byEvidenceDesc].sort((a, b) => a.score - b.score);
+      const minScore = asc[0].score;
+      for (const o of asc) {
+        if (o.score <= minScore + 0.02) o.least = true;
+      }
+      ranked = asc;
+    }
+
+    return {
+      options,
+      ranked,
+      confidence,
+      negative: mcq.negative,
+      stemChunks: stemHits.map((h) => ({ file: h.chunk.file, page: h.chunk.page, pageEnd: h.chunk.pageEnd, rank: h.rank })),
+    };
   }
 }
 
@@ -296,6 +412,60 @@ function bestWindow(u, scoreOf) {
   return best;
 }
 
+/* ---------- Phrases (bigrams / trigrams) ---------- */
+
+function tokenUnits(text) {
+  return tokenize(text).map((tok) => ({
+    key: tok.terms[0] ?? tok.raw.toLowerCase(),
+    raw: tok.raw,
+    content: tok.terms.length > 0,
+  }));
+}
+
+const phraseSeq = (text) => ` ${tokenUnits(text).map((u) => u.key).join(' ')} `;
+
+function extractNgrams(text) {
+  const units = tokenUnits(text);
+  const seen = new Set();
+  const out = [];
+  const push = (slice) => {
+    const key = slice.map((u) => u.key).join(' ');
+    if (seen.has(key)) return;
+    seen.add(key);
+    out.push({ key, raw: slice.map((u) => u.raw).join(' '), len: slice.length });
+  };
+  for (let n = Math.min(4, units.length); n >= 2; n--) {
+    for (let i = 0; i + n <= units.length; i++) {
+      const slice = units.slice(i, i + n);
+      const contentCount = slice.filter((u) => u.content).length;
+      if (n === 2 && contentCount < 2) continue;
+      if (n >= 3 && contentCount < 2) continue;
+      push(slice);
+    }
+  }
+  return out;
+}
+
+function matchPhrases(seq, phrases) {
+  const hits = [];
+  for (const p of phrases) {
+    if (seq.includes(` ${p.key} `)) hits.push(p);
+  }
+  // Drop shorter bigrams already covered inside a matched trigram/4-gram.
+  return hits.filter((p) => !hits.some((other) => other.len > p.len && ` ${other.key} `.includes(` ${p.key} `)));
+}
+
+function scorePhrases(chunkPhrases, localPhrases) {
+  if (!chunkPhrases.length) return 0;
+  const localSet = new Set(localPhrases.map((p) => p.key));
+  let total = 0;
+  for (const p of chunkPhrases) {
+    const base = p.len >= 3 ? 0.2 : 0.12;
+    total += localSet.has(p.key) ? base : base * 0.65;
+  }
+  return Math.min(0.32, total);
+}
+
 /* ---------- MCQ evidence ---------- */
 
 function spots(layout, weights, similar) {
@@ -312,15 +482,20 @@ function spots(layout, weights, similar) {
 }
 
 /** Places where an option is mentioned: the best one per line. */
-function findMentions(layout, weights, similar) {
+function findMentions(layout, weights, similar, distinctive) {
   const terms = spots(layout, weights, similar);
   const total = terms.reduce((n, t) => n + t.weight, 0);
   const perLine = new Map();
-  const heaviest = Math.max(...terms.map((t) => t.weight * t.value));
+  const heaviest = Math.max(0, ...terms.map((t) => t.weight * t.value));
+  if (!heaviest) return [];
   for (const anchor of terms.filter((t) => t.weight * t.value >= heaviest * 0.4).flatMap((t) => t.at)) {
     let got = 0;
     let lo = anchor.pos;
     let hi = anchor.pos;
+    let loWord = anchor.wordPos;
+    let hiWord = anchor.wordPos;
+    const sents = new Set([anchor.sent]);
+    const matchedTerms = [];
     for (const t of terms) {
       let d = Infinity;
       let nearest = null;
@@ -330,13 +505,21 @@ function findMentions(layout, weights, similar) {
       }
       if (d > 20) continue;
       got += t.weight * t.value * (nearest.line === anchor.line ? 1 - d / 60 : 0.4);
+      matchedTerms.push(t.term);
       if (nearest.line === anchor.line) {
         lo = Math.min(lo, nearest.pos);
         hi = Math.max(hi, nearest.pos);
+        loWord = Math.min(loWord, nearest.wordPos);
+        hiWord = Math.max(hiWord, nearest.wordPos);
+        sents.add(nearest.sent);
       }
     }
+    // Never let a line qualify as a mention solely via stem/shared words when the option has distinctive terms.
+    if (distinctive?.size && !matchedTerms.some((t) => distinctive.has(t))) continue;
     const cover = total ? got / total : 0;
-    if (cover >= 0.2 && cover > (perLine.get(anchor.line)?.cover ?? 0)) perLine.set(anchor.line, { line: anchor.line, lo, hi, cover });
+    if (cover >= 0.15 && cover > (perLine.get(anchor.line)?.cover ?? 0)) {
+      perLine.set(anchor.line, { line: anchor.line, lo, hi, loWord, hiWord, sents, cover, matchedTerms });
+    }
   }
   return [...perLine.values()];
 }
@@ -360,26 +543,32 @@ function lineOwners(mentions, u) {
   return { direct, inherited, labels: u.labels, isLabel: u.isLabel };
 }
 
-/** How much of the question sits close to this mention, and isn't about a rival option. */
+/** How much of the question sits close to this mention (same sentence / <= 20 words), and isn't about a rival option. */
 function contextScore(m, option, stemSpots, owners, mentions) {
-  const inHeading = (owners.direct.get(-1)?.size === 1 && owners.direct.get(-1).has(option)) || m.line === -1;
+  const inHeading = m.line === -1;
   let got = 0;
   let total = 0;
+  let sameSentGot = 0;
+  let near20Got = 0;
   const lines = m.line >= 0 ? [m.line] : [];
   for (const s of stemSpots) {
     total += s.weight;
     let best = 0;
     let bestLine = -1;
+    let hitSent = 0;
+    let hit20 = 0;
     for (const o of s.at) {
       const between = o.pos < m.lo ? [o.pos, m.lo] : [m.hi, o.pos];
       let d = o.pos >= m.lo && o.pos <= m.hi ? 0 : between[1] - between[0];
+      const wordGap = o.wordPos >= m.loWord && o.wordPos <= m.hiWord ? 0 : Math.min(Math.abs(o.wordPos - m.loWord), Math.abs(o.wordPos - m.hiWord));
       let factor = 1;
       let reach = 16;
+      let rival = false;
       if (o.line === -1) {
         d = 4;
       } else if (o.line === m.line) {
         reach = 32;
-        const rival = mentions.some((list, i) => i !== option && list.some((x) => x.cover >= 0.6 && x.line === o.line && x.lo > between[0] && x.hi < between[1]));
+        rival = mentions.some((list, i) => i !== option && list.some((x) => x.cover >= 0.6 && x.line === o.line && x.lo > between[0] && x.hi < between[1]));
         if (rival) factor = 0.6;
       } else {
         const direct = owners.direct.get(o.line);
@@ -395,14 +584,25 @@ function contextScore(m, option, stemSpots, owners, mentions) {
       }
       const value = (s.value * factor) / (1 + d / reach);
       if (value > best) [best, bestLine] = [value, o.line];
+      if (!rival && factor >= 0.65 && s.weight > 0) {
+        if (m.sents.has(o.sent)) hitSent = Math.max(hitSent, s.value);
+        if (wordGap <= 20) hit20 = Math.max(hit20, s.value * factor);
+      }
     }
     got += best * s.weight;
+    sameSentGot += hitSent * s.weight;
+    near20Got += hit20 * s.weight;
     if (best > 0.4 && bestLine >= 0) lines.push(bestLine);
   }
   // Highlight the lines that carried the evidence, if they are close together.
-  const near = lines.filter((l) => m.line < 0 || Math.abs(l - m.line) <= 3);
-  const range = near.length ? [Math.min(...near), Math.max(...near) + 1] : null;
-  return { score: total ? got / total : 0, range };
+  const nearLines = lines.filter((l) => m.line < 0 || Math.abs(l - m.line) <= 3);
+  const range = nearLines.length ? [Math.min(...nearLines), Math.max(...nearLines) + 1] : null;
+  return {
+    score: total ? got / total : 0,
+    sameSentShare: total ? sameSentGot / total : 0,
+    near20Share: total ? near20Got / total : 0,
+    range,
+  };
 }
 
 function definesTopic(line, topic) {
@@ -410,14 +610,6 @@ function definesTopic(line, topic) {
   if (!m) return false;
   const subject = new Set(allTerms(m[1] ?? m[2]));
   return topic.every((t) => subject.has(t)) && subject.size <= topic.length + 2;
-}
-
-const flat = (s) => ` ${allTerms(s).join(' ')} `;
-function hasPhrase(chunk, option) {
-  const phrase = flat(option);
-  if (phrase.trim().split(' ').length < 2) return false;
-  chunk.flat ??= flat(`${chunk.heading}\n${chunk.text}`);
-  return chunk.flat.includes(phrase);
 }
 
 // Slides that repeat word for word shouldn't fill the results.

@@ -41,6 +41,9 @@ test('detects NOT / EXCEPT questions', () => {
   assert.equal(neg('Which is NOT a codec?'), true);
   assert.equal(neg('All are codecs except:'), true);
   assert.equal(neg('Which of these is not a codec?'), true);
+  assert.equal(neg('Which is least likely to cause jitter?'), true);
+  assert.equal(neg('Which is FALSE about DCT?'), true);
+  assert.equal(neg('At least two frames are needed'), false);
   assert.equal(neg('Which is a codec?'), false);
   assert.equal(neg('Which notation is used?'), false);
 });
@@ -103,10 +106,41 @@ test('splits long pages with overlap and keeps page numbers', () => {
   assert.ok(chunks.length >= 3);
   for (const c of chunks) {
     assert.equal(c.page, 7);
-    assert.ok(c.text.split(/\s+/).length <= 250);
+    assert.equal(c.pageEnd, 7);
+    assert.ok(c.text.split(/\s+/).length <= 150);
   }
   const last = chunks[0].text.split('\n').at(-1);
   assert.ok(chunks[1].text.includes(last), 'neighbouring chunks overlap');
+});
+
+test('keeps page boundaries intact across short and normal pages', () => {
+  const chunks = chunkPages([
+    { page: 1, heading: 'Module Overview', lines: [] },
+    { page: 2, heading: 'Video Compression', lines: ['DCT transforms blocks into frequency coefficients.'] },
+  ]);
+  assert.deepEqual(chunks.map((c) => [c.page, c.pageEnd]), [[1, 1], [2, 2]]);
+});
+
+test('scores options only against top stem chunks and flips ranking on negation', () => {
+  const docs = [
+    chunk('s1', 1, 'Chroma Subsampling', 'Chroma subsampling reduces colour bandwidth using 4:2:0 sampling ratio while keeping luminance full resolution.'),
+    // Many unrelated chunks repeating "lossless compression" should not hijack a chroma subsampling question
+    ...Array.from({ length: 10 }, (_, k) =>
+      chunk(`x${k}`, 10 + k, `Audio codec ${k}`, 'Audio archive format uses lossless compression with Huffman coding.')
+    ),
+  ];
+  const e = new Engine(docs);
+  const res = e.scoreMcq(parseMcq('Chroma subsampling reduces colour bandwidth using which sampling ratio?\nA) lossless compression\nB) 4:2:0 sampling ratio\nC) Huffman coding'));
+  assert.equal(res.ranked[0].label, 'B');
+  assert.equal(res.ranked[0].strongest, true);
+  assert.ok(res.ranked[0].breakdown.matchedPhrases.length >= 1);
+  assert.equal(res.ranked[0].breakdown.proximity, 'Same sentence');
+  assert.ok(res.stemChunks.length <= 8);
+
+  const neg = e.scoreMcq(parseMcq('Which is LEAST related to chroma subsampling?\nA) colour bandwidth\nB) 4:2:0 sampling\nC) lossless compression'));
+  assert.equal(neg.negative, true);
+  assert.equal(neg.ranked[0].label, 'C');
+  assert.equal(neg.ranked[0].least, true);
 });
 
 test('reads PPTX slides in presentation order, with notes and entities', async () => {

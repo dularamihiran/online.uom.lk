@@ -2,10 +2,9 @@
 // website itself only loads the finished data/knowledge_base.json.
 import { unzipSync, strFromU8 } from '../vendor/fflate.js';
 
-export const CHUNK_WORDS = 200; // target size when a long page has to be split
-export const OVERLAP_WORDS = 40;
-const MAX_WORDS = 250; // a page up to this size stays in one chunk
-const TINY_BODY_WORDS = 6; // title-only slides are joined to the next slide
+export const CHUNK_WORDS = 120; // target ~100-150 word chunks when a long page is split
+export const OVERLAP_WORDS = 20;
+const MAX_WORDS = 150; // pages/slides up to this size stay as a single chunk
 
 let pdfjsPromise;
 function loadPdfjs() {
@@ -287,34 +286,20 @@ function tidyPage(p) {
 
 export function chunkPages(pages) {
   const chunks = [];
-  let carry = null; // a title-only page waiting for its content page
   for (const p of pages) {
-    let { page, heading, lines } = p;
+    const { page, heading, lines } = p;
     if (!heading && !lines.length) continue;
-    if (carry) {
-      // Keep the section title as context, but let this page's own title win.
-      const context = [carry.heading, ...carry.lines].filter((l) => l && l !== heading);
-      lines = heading ? [...context, ...lines] : [...context.slice(1), ...lines];
-      heading ||= context[0] || '';
-      page = carry.page;
-      carry = null;
-    }
-    if (countWords(lines.join(' ')) < TINY_BODY_WORDS && p !== pages.at(-1) && p.page - page < 3) {
-      carry = { page, heading, lines };
-      continue;
-    }
     for (const part of splitLines(lines)) {
-      chunks.push({ page, pageEnd: p.page, heading, text: part.join('\n') });
+      chunks.push({ page, pageEnd: page, heading, text: part.join('\n') });
     }
   }
-  if (carry) chunks.push({ page: carry.page, pageEnd: carry.page, heading: carry.heading, text: carry.lines.join('\n') });
   return chunks;
 }
 
 function splitLines(lines) {
   if (countWords(lines.join(' ')) <= MAX_WORDS) return [lines];
-  // Break very long paragraphs into sentences so chunks can end cleanly.
-  const units = lines.flatMap((l) => (countWords(l) > 60 ? l.match(/[^.!?]+(?:[.!?]+(?=\s|$)|$)|[.!?]+/g).map((s) => s.trim()).filter(Boolean) : [l]));
+  // Break long paragraphs into sentences so chunks end cleanly within ~100-150 words.
+  const units = lines.flatMap((l) => (countWords(l) > 40 ? l.match(/[^.!?]+(?:[.!?]+(?=\s|$)|$)|[.!?]+/g).map((s) => s.trim()).filter(Boolean) : [l]));
   const parts = [];
   let current = [];
   let size = 0;
