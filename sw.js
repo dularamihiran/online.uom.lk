@@ -1,6 +1,6 @@
 // Saves the whole app on the first visit so it opens without internet.
 // VERSION is filled in by `npm run stamp` and `npm run build-kb`.
-const VERSION = 'ac28babb76c2';
+const VERSION = '6eb95238e1df';
 const CACHE = `study-assistant-${VERSION}`;
 const KB = './data/knowledge_base.json';
 const SHELL = [

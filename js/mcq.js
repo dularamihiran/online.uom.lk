@@ -67,9 +67,11 @@ function bestRun(marks) {
 }
 
 export const isNegative = (stem) =>
-  /\b(NOT|EXCEPT)\b/.test(stem) ||
-  /\b(except|incorrect|false|untrue|isn['’]t|aren['’]t|doesn['’]t|cannot|(?:is|are|does|do|was|were|would|can|which[^?]*) not)\b/i.test(stem) ||
-  /(?<!\bat\s)\bleast\b/i.test(stem);
+  /\b(?:is|are|was|were)\s+not\b/i.test(stem) ||
+  /\b(?:isn['’]t|aren['’]t|wasn['’]t|weren['’]t)\b/i.test(stem) ||
+  /\bnot\s+(?:true|correct|valid|accurate|applicable)\b/i.test(stem) ||
+  /\b(?:except|incorrect|false|untrue)\b/i.test(stem) ||
+  /(?<!\bat\s)\bleast\s+(?:likely|related|accurate|suitable|valid|true|correct|important|common|effective|often)\b/i.test(stem);
 
 /** "All of the above", "None of these", "Both A and C" need different treatment from ordinary options. */
 export function specialOption(text, options) {

@@ -351,24 +351,21 @@ export class Engine {
 
     for (const o of options) {
       o.percent = o.score === null ? null : percent(o.score);
-      o.strongest = !mcq.negative && confidence !== 'none' && o.score !== null && o.score >= s1 * 0.93;
+      o.strongest = confidence !== 'none' && o.score !== null && o.score >= s1 * 0.93;
       o.least = false;
     }
 
-    let ranked = byEvidenceDesc;
     if (mcq.negative && byEvidenceDesc.length >= 2 && confidence !== 'none') {
-      // Flip ranking for negation questions: least supporting evidence ranks first.
-      const asc = [...byEvidenceDesc].sort((a, b) => a.score - b.score);
-      const minScore = asc[0].score;
-      for (const o of asc) {
+      // Flag least-supported option(s) for optional manual flip, while keeping default order descending.
+      const minScore = byEvidenceDesc.at(-1).score;
+      for (const o of byEvidenceDesc) {
         if (o.score <= minScore + 0.02) o.least = true;
       }
-      ranked = asc;
     }
 
     return {
       options,
-      ranked,
+      ranked: byEvidenceDesc,
       confidence,
       negative: mcq.negative,
       stemChunks: stemHits.map((h) => ({ file: h.chunk.file, page: h.chunk.page, pageEnd: h.chunk.pageEnd, rank: h.rank })),

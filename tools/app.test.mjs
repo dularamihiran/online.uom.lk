@@ -36,13 +36,19 @@ test('does not mistake ordinary questions for MCQs', () => {
   assert.equal(parseMcq(''), null);
 });
 
-test('detects NOT / EXCEPT questions', () => {
+test('detects NOT / EXCEPT questions without misfiring on property descriptions', () => {
   const neg = (s) => parseMcq(`${s}\nA) x\nB) y`).negative;
   assert.equal(neg('Which is NOT a codec?'), true);
+  assert.equal(neg('Which of these are NOT valid?'), true);
+  assert.equal(neg('Which statement is NOT true?'), true);
+  assert.equal(neg('Select the NOT correct statement:'), true);
   assert.equal(neg('All are codecs except:'), true);
   assert.equal(neg('Which of these is not a codec?'), true);
-  assert.equal(neg('Which is least likely to cause jitter?'), true);
+  assert.equal(neg('Which is LEAST likely to cause jitter?'), true);
   assert.equal(neg('Which is FALSE about DCT?'), true);
+  assert.equal(neg('Which option is INCORRECT?'), true);
+  assert.equal(neg('Which method does NOT actually remove data?'), false);
+  assert.equal(neg('Which formats do not discard samples?'), false);
   assert.equal(neg('At least two frames are needed'), false);
   assert.equal(neg('Which is a codec?'), false);
   assert.equal(neg('Which notation is used?'), false);
@@ -121,7 +127,7 @@ test('keeps page boundaries intact across short and normal pages', () => {
   assert.deepEqual(chunks.map((c) => [c.page, c.pageEnd]), [[1, 1], [2, 2]]);
 });
 
-test('scores options only against top stem chunks and flips ranking on negation', () => {
+test('scores options only against top stem chunks and flags least-supported option without auto-flipping', () => {
   const docs = [
     chunk('s1', 1, 'Chroma Subsampling', 'Chroma subsampling reduces colour bandwidth using 4:2:0 sampling ratio while keeping luminance full resolution.'),
     // Many unrelated chunks repeating "lossless compression" should not hijack a chroma subsampling question
@@ -137,10 +143,12 @@ test('scores options only against top stem chunks and flips ranking on negation'
   assert.equal(res.ranked[0].breakdown.proximity, 'Same sentence');
   assert.ok(res.stemChunks.length <= 8);
 
-  const neg = e.scoreMcq(parseMcq('Which is LEAST related to chroma subsampling?\nA) colour bandwidth\nB) 4:2:0 sampling\nC) lossless compression'));
+  const neg = e.scoreMcq(parseMcq('Which is LEAST likely related to chroma subsampling?\nA) colour bandwidth\nB) 4:2:0 sampling\nC) lossless compression'));
   assert.equal(neg.negative, true);
-  assert.equal(neg.ranked[0].label, 'C');
-  assert.equal(neg.ranked[0].least, true);
+  // Default ranking stays strongest-first until the user clicks "Flip ranking"
+  assert.ok(['A', 'B'].includes(neg.ranked[0].label));
+  assert.equal(neg.ranked.at(-1).label, 'C');
+  assert.equal(neg.ranked.at(-1).least, true);
 });
 
 test('reads PPTX slides in presentation order, with notes and entities', async () => {
