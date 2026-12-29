@@ -1,6 +1,6 @@
 {
-  "name": "Course: IN4601 - Multimedia Systems | UoM Online",
-  "short_name": "UoM Online",
+  "name": "In22-S7-IN4430 - Digital Resource Archiving & Information Retrieval",
+  "short_name": "IN4430 QA",
   "description": "Search your own lecture notes offline.",
   "id": "./",
   "start_url": "./index.html",

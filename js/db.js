@@ -1,5 +1,5 @@
 // IndexedDB storage: files, their text chunks and settings.
-const NAME = 'study-assistant';
+const NAME = 'in4430_kb_db';
 let opening;
 
 function open() {

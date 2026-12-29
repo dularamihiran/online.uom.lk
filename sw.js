@@ -1,7 +1,7 @@
 // Saves the whole app on the first visit so it opens without internet.
 // VERSION is filled in by `npm run stamp` and `npm run build-kb`.
-const VERSION = '6eb95238e1df';
-const CACHE = `study-assistant-${VERSION}`;
+const VERSION = 'e36c012de176';
+const CACHE = `in4430-cache-v1-${VERSION}`;
 const KB = './data/knowledge_base.json';
 const SHELL = [
   './index.html',
@@ -36,7 +36,7 @@ self.addEventListener('install', (event) => {
 self.addEventListener('activate', (event) => {
   event.waitUntil((async () => {
     for (const key of await caches.keys()) {
-      if (key.startsWith('study-assistant-') && key !== CACHE) await caches.delete(key);
+      if ((key.startsWith('in4430-cache-') || key.startsWith('study-assistant-')) && key !== CACHE) await caches.delete(key);
     }
     await self.clients.claim();
   })());
