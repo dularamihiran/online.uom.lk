@@ -2,7 +2,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { parseMcq, specialOption } from '../js/mcq.js';
-import { evaluateMath, tryEvaluateMathInput } from '../js/math.js';
 import { Engine } from '../js/engine.js';
 import { stem, tokenize } from '../js/text.js';
 import { chunkPages, processFile } from '../js/extract.js';
@@ -175,34 +174,6 @@ test('rejects broken files with a readable message', async () => {
   await assert.rejects(processFile('x.pdf', junk.slice()), /not a valid PDF/);
   await assert.rejects(processFile('x.pptx', junk.slice()), /not a valid \.pptx/);
   await assert.rejects(processFile('x.docx', junk.slice()), /Only \.pdf and \.pptx/);
-});
-
-test('evaluates math expressions safely and distinguishes them from theory/MCQ inputs', () => {
-  assert.equal(evaluateMath('(4/20) + (6/30) + (8/50)'), 0.56);
-  assert.ok(Math.abs(evaluateMath('5 * (2^(1/5) - 1)') - 0.743491774985) < 1e-9);
-  assert.equal(evaluateMath('2^3^2'), 512);
-  assert.equal(evaluateMath('-2^2'), -4);
-  assert.equal(evaluateMath('(-2)^2'), 4);
-  assert.equal(evaluateMath('sqrt(16) + pow(2, 3) + abs(-5)'), 17);
-  assert.equal(evaluateMath('log(100) + ln(e)'), 3);
-  assert.ok(Math.abs(evaluateMath('sin(pi/2) + cos(0) + tan(0)') - 2) < 1e-12);
-
-  assert.equal(tryEvaluateMathInput('calculate (4/20) + (6/30)').formatted, '0.4');
-  assert.equal(tryEvaluateMathInput('compute: sqrt(81) / 3').formatted, '3');
-  assert.equal(tryEvaluateMathInput('Solve 2^10').formatted, '1024');
-  assert.equal(tryEvaluateMathInput('evaluate ln(e^3)?').formatted, '3');
-
-  // Errors are caught cleanly instead of throwing
-  assert.equal(tryEvaluateMathInput('(2 + 3').ok, false);
-  assert.match(tryEvaluateMathInput('1 / 0').error, /zero/i);
-  assert.match(tryEvaluateMathInput('sqrt(-4)').error, /negative/i);
-  assert.match(tryEvaluateMathInput('log(0)').error, /positive/i);
-
-  // Theory & MCQ inputs must NOT be misclassified as math
-  assert.equal(tryEvaluateMathInput('42'), null);
-  assert.equal(tryEvaluateMathInput('What is 4:2:0 chroma subsampling?'), null);
-  assert.equal(tryEvaluateMathInput('Calculate the F1 score from precision and recall'), null);
-  assert.equal(tryEvaluateMathInput('Which metric is best?\nA) Precision\nB) Recall'), null);
 });
 
 test('knowledge base files survive a round trip and bad ones are refused', () => {

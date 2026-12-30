@@ -1,7 +1,7 @@
 // Saves the whole app on the first visit so it opens without internet.
 // VERSION is filled in by `npm run stamp` and `npm run build-kb`.
-const VERSION = '6538bb4a32ea';
-const CACHE = `in4430-cache-v2-${VERSION}`;
+const VERSION = 'a8d36efd5799';
+const CACHE = `in4601-cache-v2-${VERSION}`;
 const KB = './data/knowledge_base.json';
 const SHELL = [
   './index.html',
@@ -11,7 +11,6 @@ const SHELL = [
   './js/db.js',
   './js/engine.js',
   './js/kb-format.js',
-  './js/math.js',
   './js/mcq.js',
   './js/results.js',
   './js/text.js',
@@ -37,7 +36,7 @@ self.addEventListener('install', (event) => {
 self.addEventListener('activate', (event) => {
   event.waitUntil((async () => {
     for (const key of await caches.keys()) {
-      if ((key.startsWith('in4430-cache-') || key.startsWith('study-assistant-')) && key !== CACHE) await caches.delete(key);
+      if ((key.startsWith('in4601-cache-') || key.startsWith('in4430-cache-') || key.startsWith('study-assistant-')) && key !== CACHE) await caches.delete(key);
     }
     await self.clients.claim();
   })());
